@@ -1,0 +1,10 @@
+# Secrets: token and RCON password
+.env
+
+# Live data: everyone's points and submissions (back it up, never commit it)
+lpp.db
+lpp.db-journal
+
+# Python
+venv/
+__pycache__/
