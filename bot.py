@@ -159,17 +159,17 @@ class SubmitDescription(discord.ui.Modal, title="Describe your submission"):
         self.image = image
 
     async def on_submit(self, interaction: discord.Interaction):
-        await (
-            interaction.response.defer()
-        )  # the public reply below *is* the submission post
-        text = f"## {self.submission_title}"
+        await interaction.response.defer(ephemeral=True)
+        text = f"## {self.submission_title}\n-# by {interaction.user.mention}"
         if self.description.value.strip():
             text += f"\n{self.description.value.strip()}"
-        message = await interaction.followup.send(
+        channel = client.get_channel(SUBMIT_CHANNEL_ID) or await client.fetch_channel(
+            SUBMIT_CHANNEL_ID
+        )
+        message = await channel.send(
             text,
             file=await self.image.to_file(),
             allowed_mentions=discord.AllowedMentions.none(),
-            wait=True,
         )
         db.execute(
             "INSERT INTO submissions (message_id, author_id) VALUES (?, ?)",
@@ -177,6 +177,7 @@ class SubmitDescription(discord.ui.Modal, title="Describe your submission"):
         )
         db.commit()
         await message.add_reaction(UPVOTE)
+        await interaction.followup.send(f"Posted! {message.jump_url}")
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
         await on_command_error(interaction, error)
@@ -189,10 +190,6 @@ async def submit(
     title: app_commands.Range[str, 1, 100],
     image: discord.Attachment,
 ):
-    if interaction.channel_id != SUBMIT_CHANNEL_ID:
-        return await interaction.response.send_message(
-            f"Please use /submit in <#{SUBMIT_CHANNEL_ID}>.", ephemeral=True
-        )
     if not (image.content_type or "").startswith(("image/", "video/")):
         return await interaction.response.send_message(
             "Please attach an image or video.", ephemeral=True
@@ -219,6 +216,17 @@ async def link(interaction: discord.Interaction, mc_name: str):
         return await interaction.response.send_message(
             f"{mc_name} is already linked to someone else.", ephemeral=True
         )
+    await interaction.response.defer(ephemeral=True)
+    try:
+        whitelist_reply = await rcon(f"whitelist add {mc_name}")
+    except OSError:
+        whitelist_reply = (
+            None  # server offline: link anyway, an admin can whitelist later
+        )
+    if whitelist_reply and "does not exist" in whitelist_reply:
+        return await interaction.followup.send(
+            f"There's no Minecraft account called **{mc_name}**. Check the spelling."
+        )
     old_name = get_player(interaction.user.id)[0]
     db.execute(
         "INSERT INTO players (discord_id, mc_name) VALUES (?, ?) "
@@ -226,14 +234,25 @@ async def link(interaction: discord.Interaction, mc_name: str):
         (interaction.user.id, mc_name),
     )
     db.commit()
-    await interaction.response.send_message(f"Linked to **{mc_name}**.", ephemeral=True)
     if old_name and old_name.lower() != mc_name.lower():
         try:
+            await rcon(f"whitelist remove {old_name}")
             await rcon(f"scoreboard players reset {old_name} lpp")
         except OSError:
             pass
     await sync_scoreboard(interaction.user.id)
-    await log(f"🔗 {interaction.user.mention} linked {mc_name}")
+    if whitelist_reply is None:
+        await interaction.followup.send(
+            f"Linked to **{mc_name}**. The server is offline, so ask an admin to add you to the whitelist."
+        )
+        await log(
+            f"🔗 {interaction.user.mention} linked {mc_name} (not whitelisted: server offline)"
+        )
+    else:
+        await interaction.followup.send(
+            f"Linked to **{mc_name}** and added to the whitelist."
+        )
+        await log(f"🔗 {interaction.user.mention} linked {mc_name}")
 
 
 @tree.command(description="Check your LPP balance")
@@ -245,6 +264,28 @@ async def points(
     await interaction.response.send_message(
         f"{member.display_name}: {get_player(member.id)[1]} LPP", ephemeral=True
     )
+
+
+@tree.command(description="Show the LPP leaderboard")
+async def leaderboard(interaction: discord.Interaction):
+    top = db.execute(
+        "SELECT discord_id, points FROM players ORDER BY points DESC LIMIT 10"
+    ).fetchall()
+    if not top:
+        return await interaction.response.send_message("No LPP yet.", ephemeral=True)
+    lines = ["**🏆 LPP leaderboard**"] + [
+        f"{i}. <@{uid}> – {pts} LPP" for i, (uid, pts) in enumerate(top, 1)
+    ]
+    my_points = get_player(interaction.user.id)[1]
+    if interaction.user.id not in [uid for uid, _ in top]:
+        rank = (
+            db.execute(
+                "SELECT COUNT(*) FROM players WHERE points > ?", (my_points,)
+            ).fetchone()[0]
+            + 1
+        )
+        lines.append(f"\nYou: #{rank} with {my_points} LPP")
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
 @tree.command(description="Admin: give or take LPP")
