@@ -102,7 +102,20 @@ async def sync_scoreboard(discord_id):
         try:
             await rcon(f"scoreboard players set {mc_name} lpp {points}")
         except OSError:
-            pass  # server offline; the scoreboard catches up on the next change
+            pass  # server offline; resync_loop catches up later
+
+
+async def resync_loop():
+    """Every 5 minutes, push all balances to the scoreboard (fixes changes made while the server was down)."""
+    while True:
+        await asyncio.sleep(300)
+        try:
+            for mc_name, points in db.execute(
+                "SELECT mc_name, points FROM players WHERE mc_name IS NOT NULL"
+            ).fetchall():
+                await rcon(f"scoreboard players set {mc_name} lpp {points}")
+        except OSError:
+            pass  # server offline, try again next round
 
 
 # --- Discord ---
@@ -386,6 +399,7 @@ async def setup_hook():
     await tree.sync(guild=guild)
     tree.clear_commands(guild=None)
     await tree.sync()  # remove global copies so commands don't show up twice
+    asyncio.create_task(resync_loop())
 
 
 client.setup_hook = setup_hook
